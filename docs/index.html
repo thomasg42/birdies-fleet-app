@@ -259,6 +259,38 @@
     </div>
   </dialog>
 
+  <dialog class="sheet stripe-sheet" id="finishCheckDialog">
+    <div class="sheet-header">
+      <div>
+        <p class="eyebrow">Finish invoice</p>
+        <h2>Invoice check</h2>
+      </div>
+      <button class="icon-button" type="button" aria-label="Close" data-close-dialog>×</button>
+    </div>
+    <div id="finishCheckBody"></div>
+    <div class="sheet-actions">
+      <button class="button button-quiet" type="button" data-close-dialog>Back to work order</button>
+      <button class="button button-gold" id="finishCheckFile" type="button">File invoice</button>
+    </div>
+  </dialog>
+
+  <dialog class="sheet stripe-sheet" id="paymentAccountDialog">
+    <div class="sheet-header">
+      <div>
+        <p class="eyebrow">Get paid</p>
+        <h2>Add or connect your payment account?</h2>
+      </div>
+      <button class="icon-button" type="button" aria-label="Close" data-close-dialog>×</button>
+    </div>
+    <p>Card payments through Stripe are not connected yet. Set up Stripe once and every invoice gets a card link built for you, or paste your own payment link (Square, PayPal, Venmo) to send now.</p>
+    <p><a class="button button-quiet" href="https://dashboard.stripe.com/register" target="_blank" rel="noopener">Connect Stripe</a></p>
+    <label class="field"><span>Your payment link</span><input id="paymentAccountUrl" type="url" inputmode="url" placeholder="https://square.link/..." autocomplete="off"></label>
+    <div class="sheet-actions">
+      <button class="button button-quiet" type="button" data-close-dialog>Not now</button>
+      <button class="button button-gold" id="paymentAccountSend" type="button">Save &amp; send payment link</button>
+    </div>
+  </dialog>
+
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <script src="./brand.js"></script>

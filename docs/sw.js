@@ -1,4 +1,4 @@
-const CACHE = "birdies-fleet-service-v40-visual-polish";
+const CACHE = "birdies-fleet-service-v41-finish-invoice";
 const APP_SHELL = [
   "./",
   "./index.html",

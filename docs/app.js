@@ -2971,19 +2971,19 @@
       <section class="clock-out-zone">
         <div>
           <p class="eyebrow">Bottom of work order</p>
-          <h3>${job.status === "invoiced" ? "Invoice filed." : job.status === "completed" ? "Job clock is closed." : "Finished with the vehicle?"}</h3>
+          <h3>${job.status === "invoiced" ? "Invoice can be sent." : job.status === "completed" ? "Job clock is closed." : "Finished with the vehicle?"}</h3>
           <p>${job.status === "invoiced"
             ? "The invoice is filed and the customer can open it on their link. Need to change something? Unsubmit it — the job reopens clocked out and every field unlocks, then Finish Project files it again."
             : job.status === "draft"
-              ? "Clock in first so the invoice receives an accurate labor total."
-              : "Finish Project closes the timer and files the invoice so you can get paid. Clocking out for the day doesn't affect it — come back, clock in again, and hit Finish Project when the job is actually done."}</p>
+              ? "No time clocked yet. Finish invoice still works: it checks every box and tells you exactly what is missing."
+              : "Finish invoice closes the timer and files the invoice so you can get paid. Clocking out for the day doesn't affect it — come back, clock in again, and hit Finish Project when the job is actually done."}</p>
         </div>
         <div class="card-cta">
           ${job.status === "invoiced"
             ? `<button class="button button-quiet unsubmit-button" data-unsubmit-invoice type="button">Unsubmit invoice</button>`
             : `<button class="button button-talk hidden" id="finishReviewButton" type="button"><span aria-hidden="true">💬</span> Ask Anya to finish your invoice</button>
           <button class="button button-voice" id="voiceFinishButton" type="button" ${job.status === "in_progress" || job.status === "clocked_out" ? "" : "disabled"}><span aria-hidden="true">🎙</span> Close it by voice</button>
-          <button class="button button-red" id="clockOutButton" type="button" ${job.status === "in_progress" || job.status === "clocked_out" ? "" : "disabled"}>Finish Project</button>`}
+          <button class="button button-red" id="clockOutButton" type="button">Finish invoice</button>`}
         </div>
       </section>`;
 
@@ -3244,12 +3244,7 @@
         persistEstimate(job);
         persistDeposit(job);
         persistInvoiceTerms(job);
-        const blocked = jobReadyForInvoice(job);
-        if (blocked) {
-          notify(blocked, true);
-          return;
-        }
-        timerAction(job, "finish");
+        openFinishCheck(job);
       });
     }
 
@@ -3712,7 +3707,7 @@
       createInvoiceButton.addEventListener("click", async () => {
         flushJobAutosave();
         createInvoice(job);
-        await shareInvoice(job);
+        if (await shareInvoice(job)) offerStripeLink(job);
       });
     }
 
@@ -3726,7 +3721,10 @@
       if (await shareInvoice(job)) offerStripeLink(job);
     });
     const stripeLinkButton = $("stripeLinkButton");
-    if (stripeLinkButton) stripeLinkButton.addEventListener("click", () => sendStripeLink(job, stripeLinkButton));
+    if (stripeLinkButton) stripeLinkButton.addEventListener("click", async () => {
+      if (!(await cardPaymentsConnected())) return offerPaymentAccount(job);
+      sendStripeLink(job, stripeLinkButton);
+    });
 
     const emailInvoiceButton = $("emailInvoiceButton");
     if (emailInvoiceButton) emailInvoiceButton.addEventListener("click", () => prepareEmail(job));
@@ -3931,7 +3929,7 @@
       job.status = "clocked_out";
       logClockEvent(job, "clock_out", now);
       notify("Clocked out. Billable time is stopped — clock back in whenever.");
-    } else if (action === "finish" && (onTheClock || job.status === "clocked_out")) {
+    } else if (action === "finish" && (onTheClock || job.status === "clocked_out" || job.status === "draft")) {
       // Voice already read the job back and heard an explicit yes.
       if (!skipConfirm && !window.confirm("Finish this project, close the timer, and file the invoice for payment?")) return;
       // Finishing while still on the clock is also a clock out, and it is
@@ -3946,7 +3944,7 @@
       job.eventHistory.push({ id: uid(), action: "finished", occurredAt: now });
       const invoice = upsertInvoice(job);
       renderJob();
-      notify(`${invoice.invoiceNumber} filed — share it to get paid.`);
+      notify(`${invoice.invoiceNumber}: invoice can be sent. Tap Share invoice.`);
       return;
     } else {
       notify("That timer action is not available right now.", true);
@@ -5056,8 +5054,85 @@
     return true;
   }
 
+  /**
+   * Finish invoice without voice: the same on-phone check Anya uses, shown as a
+   * plain list. Anything required blocks filing and is named exactly; the
+   * nice-to-haves are listed but never block.
+   */
+  function openFinishCheck(job) {
+    const dialog = $("finishCheckDialog");
+    const review = buildInvoiceReview(job);
+    const blocked = jobReadyForInvoice(job);
+    const required = review.blocking.slice();
+    if (blocked && !required.length) required.push(blocked.replace(/ before Finish Project\.?$/, ""));
+    if (!dialog) {
+      if (required.length) return notify(`Still needed: ${required.join(", ")}.`, true);
+      return timerAction(job, "finish");
+    }
+    const list = (items) => items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+    const noTime = job.status === "draft" ? "<p>No time is clocked on this job, so labor will be $0.</p>" : "";
+    $("finishCheckBody").innerHTML = required.length
+      ? `<p><strong>Still needed before it can be filed:</strong></p><ul>${list(required)}</ul>
+         ${review.recommended.length ? `<p>Good to add (optional):</p><ul>${list(review.recommended)}</ul>` : ""}
+         <p>Fill these in on the work order, then tap Finish invoice again.</p>`
+      : `<p><strong>Everything required is filled in.</strong> Total ${money(invoiceDraft(job)?.totalCents ?? 0)}.</p>${noTime}
+         ${review.recommended.length ? `<p>Good to add (optional):</p><ul>${list(review.recommended)}</ul>` : ""}
+         <p>File it now? The timer closes and the invoice can be sent.</p>`;
+    const go = $("finishCheckFile");
+    const fresh = go.cloneNode(true);
+    go.replaceWith(fresh);
+    fresh.classList.toggle("hidden", required.length > 0);
+    fresh.addEventListener("click", () => {
+      dialog.close();
+      timerAction(job, "finish", { skipConfirm: true });
+    });
+    dialog.showModal();
+  }
+
+  const PAYMENT_URL_KEY = "bfs-payment-account-url";
+  let cardPaymentsOn = null;
+  async function cardPaymentsConnected() {
+    if (cardPaymentsOn !== null) return cardPaymentsOn;
+    try {
+      const response = await fetch(`${window.GMMAuth.SYNC_API}/api/health`, { cache: "no-store" });
+      cardPaymentsOn = (await response.json())?.cardPayments === true;
+    } catch { cardPaymentsOn = false; }
+    return cardPaymentsOn;
+  }
+
+  /**
+   * No Stripe on the Worker yet: ask whether to connect Stripe or add his own
+   * payment link (Square, PayPal, Venmo...). A saved link is shared with the
+   * invoice total; nothing is charged by this app.
+   */
+  function offerPaymentAccount(job) {
+    const dialog = $("paymentAccountDialog");
+    if (!dialog || !job.invoice) return;
+    const input = $("paymentAccountUrl");
+    input.value = localStorage.getItem(PAYMENT_URL_KEY) || "";
+    const send = $("paymentAccountSend");
+    const fresh = send.cloneNode(true);
+    send.replaceWith(fresh);
+    fresh.addEventListener("click", async () => {
+      const url = input.value.trim();
+      if (!/^https:\/\/\S+$/i.test(url)) return notify("Paste a payment link that starts with https://", true);
+      localStorage.setItem(PAYMENT_URL_KEY, url);
+      dialog.close();
+      const due = EXTRAS ? EXTRAS.invoiceBalance(job).balanceCents : (job.invoice.balanceDueCents ?? job.invoice.totalCents);
+      const firstName = String(job.customerName || "").trim().split(/\s+/)[0] || "there";
+      const text = `Hi ${firstName}, you can pay ${BRAND.name} invoice ${job.invoice.invoiceNumber} (${money(due)}) here:\n\n${url}`;
+      try {
+        if (navigator.share) { await navigator.share({ title: `Pay ${job.invoice.invoiceNumber}`, text }); return notify("Payment link sent."); }
+      } catch (error) { if (error?.name === "AbortError") return; }
+      await navigator.clipboard?.writeText(text).catch(() => {});
+      notify("Payment message copied — paste it into a text.");
+    });
+    dialog.showModal();
+  }
+
   /** Asks once, right after Share, whether to send the card link too. */
-  function offerStripeLink(job) {
+  async function offerStripeLink(job) {
+    if (!(await cardPaymentsConnected())) return offerPaymentAccount(job);
     const dialog = $("stripeDialog");
     if (!dialog || !job.invoice) return;
     $("stripeDialogTotal").textContent = money(EXTRAS
